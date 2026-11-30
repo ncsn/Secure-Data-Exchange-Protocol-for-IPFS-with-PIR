@@ -1,0 +1,224 @@
+# PIR containerised retrieval stack — k=14 / n=26 threshold pair.
+#
+#   PIR_M=64 docker compose -f docker/docker-compose.pir26.yml up --build
+#
+# Companion to docker-compose.pir13.yml (k=7/n=13). Measures D/E/F/G at
+# twice the threshold (k=14, n=26 serving peers).
+
+services:
+  owner:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=owner
+      - PORT=4001
+      - ANNOUNCE_IP=owner
+      - BENCH_HMAC_KEY=bench-hmac-key-32-bytes-padding!!
+    ports:
+      - "4001:4001"
+    volumes:
+      - sharedpir26:/shared
+
+  peer1:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer1, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer2:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer2, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer3:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer3, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer4:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer4, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer5:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer5, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer6:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer6, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer7:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer7, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer8:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer8, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer9:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer9, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer10:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer10, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer11:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer11, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer12:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer12, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer13:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer13, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer14:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer14, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer15:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer15, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer16:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer16, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer17:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer17, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer18:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer18, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer19:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer19, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer20:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer20, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer21:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer21, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer22:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer22, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer23:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer23, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer24:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer24, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer25:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer25, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  peer26:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    environment: [ ROLE=peer, PORT=4002, ANNOUNCE_IP=peer26, OWNER_HOST=owner, OWNER_PORT=4001 ]
+    volumes: [ sharedpir26:/shared ]
+    depends_on: [ owner ]
+
+  pir:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=pir
+      - PORT=4010
+      - ANNOUNCE_IP=pir
+      - PIR_SERVERS=peer1:4002,peer2:4002,peer3:4002,peer4:4002,peer5:4002,peer6:4002,peer7:4002,peer8:4002,peer9:4002,peer10:4002,peer11:4002,peer12:4002,peer13:4002,peer14:4002,peer15:4002,peer16:4002,peer17:4002,peer18:4002,peer19:4002,peer20:4002,peer21:4002,peer22:4002,peer23:4002,peer24:4002,peer25:4002,peer26:4002
+      - PIR_K=14
+      - PIR_M=${PIR_M:-64}
+      - PIR_RUNS=50
+      - PIR_WARMUP=3
+    volumes:
+      - sharedpir26:/shared
+    depends_on:
+      - owner
+      - peer1
+      - peer2
+      - peer3
+      - peer4
+      - peer5
+      - peer6
+      - peer7
+      - peer8
+      - peer9
+      - peer10
+      - peer11
+      - peer12
+      - peer13
+      - peer14
+      - peer15
+      - peer16
+      - peer17
+      - peer18
+      - peer19
+      - peer20
+      - peer21
+      - peer22
+      - peer23
+      - peer24
+      - peer25
+      - peer26
+
+volumes:
+  sharedpir26:

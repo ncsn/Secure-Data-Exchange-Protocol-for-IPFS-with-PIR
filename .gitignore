@@ -5,3 +5,4 @@ peer-data/
 received/
 retrieved-*.bin
 *.log
+.playwright-mcp/

@@ -1,0 +1,130 @@
+# PIR containerised retrieval stack (paper §III variant 2).
+#
+#   pir(uploader+requester) ──provision──► peer1..peer5 (serving nodes, k=3/n=5)
+#                           ──getPir(G)───►
+#
+# Makes the Conclusion's "between independent nodes in a containerised multi-node
+# environment" claim literally true for the PIR variant. The `pir` role provisions
+# a k-of-n collection across five independent serving containers over the real TCP
+# '/pir/1.0' wire, then times the full private retrieval (G) across 50 runs.
+#
+# The owner is present only to publish the shared readiness file (/shared/cids.json)
+# and as an idle DHT anchor; the PIR exchange itself is pir ↔ peer1..peer5.
+#
+#   docker compose -f docker/docker-compose.pir.yml up --build
+
+services:
+  owner:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=owner
+      - PORT=4001
+      - ANNOUNCE_IP=owner
+      - BENCH_HMAC_KEY=bench-hmac-key-32-bytes-padding!!
+    ports:
+      - "4001:4001"
+    volumes:
+      - sharedpir:/shared
+
+  peer1:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=peer
+      - PORT=4002
+      - ANNOUNCE_IP=peer1
+      - OWNER_HOST=owner
+      - OWNER_PORT=4001
+    volumes:
+      - sharedpir:/shared
+    depends_on:
+      - owner
+
+  peer2:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=peer
+      - PORT=4002
+      - ANNOUNCE_IP=peer2
+      - OWNER_HOST=owner
+      - OWNER_PORT=4001
+    volumes:
+      - sharedpir:/shared
+    depends_on:
+      - owner
+
+  peer3:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=peer
+      - PORT=4002
+      - ANNOUNCE_IP=peer3
+      - OWNER_HOST=owner
+      - OWNER_PORT=4001
+    volumes:
+      - sharedpir:/shared
+    depends_on:
+      - owner
+
+  peer4:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=peer
+      - PORT=4002
+      - ANNOUNCE_IP=peer4
+      - OWNER_HOST=owner
+      - OWNER_PORT=4001
+    volumes:
+      - sharedpir:/shared
+    depends_on:
+      - owner
+
+  peer5:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=peer
+      - PORT=4002
+      - ANNOUNCE_IP=peer5
+      - OWNER_HOST=owner
+      - OWNER_PORT=4001
+    volumes:
+      - sharedpir:/shared
+    depends_on:
+      - owner
+
+  pir:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=pir
+      - PORT=4010
+      - ANNOUNCE_IP=pir
+      - PIR_SERVERS=peer1:4002,peer2:4002,peer3:4002,peer4:4002,peer5:4002
+      - PIR_K=3
+      - PIR_M=${PIR_M:-64}
+      - PIR_RUNS=50
+      - PIR_WARMUP=3
+    volumes:
+      - sharedpir:/shared
+    depends_on:
+      - owner
+      - peer1
+      - peer2
+      - peer3
+      - peer4
+      - peer5
+
+volumes:
+  sharedpir:

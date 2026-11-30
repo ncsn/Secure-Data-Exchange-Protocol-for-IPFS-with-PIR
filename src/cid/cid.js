@@ -198,6 +198,14 @@ function encodeVarint(n) {
 function decodeVarint(buf, offset) {
   let value = 0, shift = 0, bytesRead = 0;
   while (true) {
+    // Bounds guard: a truncated/malformed CID would otherwise read past the end
+    // (byte === undefined → NaN) and loop forever since the MSB check never clears.
+    if (offset + bytesRead >= buf.length) {
+      throw new Error('decodeVarint: truncated varint (ran off end of buffer)');
+    }
+    if (shift >= 35) {
+      throw new Error('decodeVarint: varint too long (exceeds 5 bytes)');
+    }
     const byte = buf[offset + bytesRead];
     value |= (byte & 0x7f) << shift;
     bytesRead++;
@@ -234,7 +242,11 @@ function base32Decode(str) {
   let bits = 0, value = 0;
   const output = [];
   for (const char of str.toLowerCase()) {
-    if (!(char in lookup)) continue; // skip unknown chars
+    if (!(char in lookup)) {
+      // Reject illegal characters rather than silently skipping them — a silent
+      // skip turns a corrupted CID string into a plausible-but-wrong digest.
+      throw new Error(`base32Decode: illegal character '${char}' in CID string`);
+    }
     value = (value << 5) | lookup[char];
     bits += 5;
     if (bits >= 8) {

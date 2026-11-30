@@ -1,3 +1,12 @@
+(* ====================================================================== *)
+(* SUPERSEDED — archival only. Do NOT use for the paper's security claims. *)
+(* Early 2-party model: the session key K_AB is freshly generated and sent *)
+(* under aenc (no Diffie-Hellman, hence NO forward secrecy), and senc/sdec *)
+(* is a reversible equation (unsound). The authoritative model backing     *)
+(* Section IV is ipfs_DH.pv (ephemeral DH, forward secrecy, injective      *)
+(* correspondences). Kept for history.                                     *)
+(* ====================================================================== *)
+
 (*public channel*)
 free c : channel.
 

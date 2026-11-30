@@ -69,6 +69,29 @@ export const MessageType = Object.freeze({
   PRIVACY_CHALLENGE : 0x10,  // B → A: sign(CID²)  [Step 2]
   PRIVACY_RESPONSE  : 0x11,  // A → B: ecies(CID¹ + K, B_pub)  [Step 3]
   PRIVACY_BLOCK     : 0x12,  // B → A: aes_K(OBJ)  [Step 4]
+
+  // PIR retrieval extensions (paper §III, "PIR-alapú privát objektumlekérés").
+  // Per selected server N_i: a MAC-key exchange, then a 4-message private fetch
+  // carrying the masked PIR query share and the server's Shamir key share.
+  MAC_KEY_REQUEST  : 0x20,  // U → N_i: (G,U,i,r_i,B_i) + SIG_U
+  MAC_KEY_RESPONSE : 0x21,  // N_i → U: (r_i, E_i=enc_{B_i}(a_i)) + SIG_{N_i}
+  PIR_WANT_HAVE    : 0x22,  // U → N_i: (c_i,X_i) + τ_i=HMAC(a_i, A_i), A_i=(WANT_HAVE,M_i,c_i,X_i)
+  PIR_HAVE         : 0x23,  // N_i → U: (r_i, W_i=enc_{X_i}(SK_i)) + SIG_{N_i}
+  PIR_WANT_BLOCK   : 0x24,  // U → N_i: enc_{SK_i}(q_i, ρ_i)  [L_i^→]
+  PIR_BLOCK        : 0x25,  // N_i → U: enc_{SK_i}(R_i, s_i)  [L_i^←]
+
+  // PIR provisioning (implementation wire extension, NOT part of §III crypto):
+  // the uploader hands each serving node its replica, signed index, Shamir share,
+  // and the authorized-client set over an authenticated Connection.
+  PIR_PROVISION     : 0x26,  // P → N_i: (i, share_i, records, signed index I_G, authz)
+  PIR_PROVISION_ACK : 0x27,  // N_i → P: accepted / rejected
+
+  // PIR index fetch (implementation wire extension, NOT part of §III crypto):
+  // a requester pulls the signed index I_G from a serving node over the dedicated,
+  // mutually-authenticated '/pir/1.0' channel. Kept off the standard Bitswap block
+  // path so index metadata is never gated by the debt-ratio incentive throttle.
+  PIR_INDEX_REQUEST  : 0x28,  // U → N_i: (collectionId, r)
+  PIR_INDEX_RESPONSE : 0x29,  // N_i → U: (r, signed index I_G)
 });
 
 // Human-readable names for logging

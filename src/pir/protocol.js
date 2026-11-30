@@ -33,6 +33,7 @@ import {
 import { verifyIndex, lookupSlot, decryptRecord, packetCid, H3 } from './collection.js';
 import { reconstruct, shareToBuffer, shareFromBuffer } from './shamir.js';
 import { splitQuery, answerQuery, combineAnswers } from './xorpir.js';
+import { MessageType } from '../bitswap/messages.js';
 
 function hmacTag(key, data) {
   return createHmac('sha256', key).update(data).digest();
@@ -73,6 +74,12 @@ export class PirServer {
   handleMacKeyRequest(req) {
     const { collectionId, clientId, i, r, Bi, sigU } = req;
     if (i !== this.i) throw new Error('pir: request routed to wrong server');
+    // Collection-level authority (paper §III, line 176): a node only answers for the
+    // collection G it actually serves. Reject a request whose M_i.G names a different
+    // collection, even if the request is otherwise well-formed and authorized.
+    if (collectionId !== this.index.meta.collectionId) {
+      throw new Error('pir: collection not served by this node');
+    }
     if (this._pending.has(r)) throw new Error('pir: duplicate request id');
 
     const clientPub = this.authorizedClients.get(clientId);
@@ -102,8 +109,12 @@ export class PirServer {
     if (!st) throw new Error('pir: unknown request id');
     if (st.usedWantHave) throw new Error('pir: WANT_HAVE already consumed');
 
-    const Ai = Buffer.from(JSON.stringify({ r, ci, Xi }), 'utf8');
-    const expectTau = hmacTag(st.ai, Buffer.concat([Buffer.from('PIR_WANT_HAVE'), st.Mi, Ai]));
+    // A_i = (WANT_HAVE, M_i, c_i, X_i) per §III, rebuilt identically to the client.
+    // τ_i = HMAC_{a_i}(A_i); M_i is inside A_i, not concatenated separately.
+    const Ai = Buffer.from(JSON.stringify({
+      label: 'WANT_HAVE', Mi: st.Mi.toString('base64'), ci, Xi,
+    }), 'utf8');
+    const expectTau = hmacTag(st.ai, Ai);
     if (!eqConst(Buffer.from(tau, 'base64'), expectTau)) {
       throw new Error('pir: WANT_HAVE MAC invalid');
     }
@@ -113,9 +124,8 @@ export class PirServer {
     const SKi = randomBytes(32);                          // per-request session key
     st.SKi = SKi;
     const Wi = eciesEncrypt(SKi, deserPubKey(Xi));
-    // β signs the same request context τ_i binds (M_i‖A_i‖W_i), so the server's
-    // signature covers the full request, not just the A_i wire fields.
-    const haveSigned = Buffer.concat([Buffer.from('PIR_HAVE'), st.Mi, Ai, Wi]);
+    // σ_i = Sign(A_i ‖ E_i) per §III; A_i already carries M_i and the WANT_HAVE label.
+    const haveSigned = Buffer.concat([Buffer.from('PIR_HAVE'), Ai, Wi]);
     const beta = sign(haveSigned, this.nodeKey.privateKey).toString('base64');
     return { r, Wi: Wi.toString('base64'), beta };
   }
@@ -165,9 +175,20 @@ export class PirServer {
  * reconstructs K and C_j and decrypts. `servers` must be exactly the k selected
  * nodes (set S); their .i values and .share coordinates drive reconstruction.
  */
-export async function pirRetrieve(target, servers, { collectionId, clientKey, uploaderPublicKey }) {
+export async function pirRetrieve(target, servers, { collectionId, clientKey, uploaderPublicKey, send }) {
   const k = servers.length;
   if (k < 2) throw new Error('pir: need at least k=2 servers');
+
+  // Transport seam: `send(srv)` returns an async (type, body) → response sender for
+  // server srv. Default = call the server's handlers in-process (bench + unit tests);
+  // the networked path injects a Connection-backed sender (src/pir/engine.js). The
+  // crypto/orchestration below is identical for both.
+  const transport = send || ((srv) => async (type, body) => {
+    if (type === MessageType.MAC_KEY_REQUEST) return srv.handleMacKeyRequest(body);
+    if (type === MessageType.PIR_WANT_HAVE)   return srv.handleWantHave(body);
+    if (type === MessageType.PIR_WANT_BLOCK)  return srv.handleWantBlock(body);
+    throw new Error(`pir: unknown request type ${type}`);
+  });
 
   // Local search: verify I_G and resolve slot j from H₃(target). The index is the
   // same signed object on every server; use the first.
@@ -203,6 +224,7 @@ export async function pirRetrieve(target, servers, { collectionId, clientKey, up
     const srv = servers[idx];
     const qi = qShares[idx];
     const r = randomBytes(8).toString('hex');            // fresh request id
+    const sendFor = transport(srv);                      // (type, body) → response
 
     // Make a failure attributable to the server that caused it. The paper (§III)
     // has U restart with a fresh set S on failure; automatic failover is future
@@ -213,7 +235,7 @@ export async function pirRetrieve(target, servers, { collectionId, clientKey, up
       const Bi = serPubKey(Bkp.publicKey);
       const Mi = Buffer.from(JSON.stringify({ collectionId, clientId, i: srv.i, r, Bi }), 'utf8');
       const sigU = sign(Buffer.concat([Buffer.from('MAC_KEY_REQUEST'), Mi]), clientKey.privateKey).toString('base64');
-      const macResp = srv.handleMacKeyRequest({ collectionId, clientId, i: srv.i, r, Bi, sigU });
+      const macResp = await sendFor(MessageType.MAC_KEY_REQUEST, { collectionId, clientId, i: srv.i, r, Bi, sigU });
 
       const respSigned = Buffer.concat([Buffer.from('MAC_KEY_RESPONSE'), Mi, Buffer.from(macResp.Ei, 'base64')]);
       if (!verify(respSigned, Buffer.from(macResp.sigN, 'base64'), nodeVerifyKey(srv))) {
@@ -226,12 +248,16 @@ export async function pirRetrieve(target, servers, { collectionId, clientKey, up
       const ci = hash(Buffer.concat([Buffer.from(String(r)), rho, qi])).toString('hex');
       const Xkp = generateKeyPair();                        // ephemeral ECIES keypair X_i
       const Xi = serPubKey(Xkp.publicKey);
-      const Ai = Buffer.from(JSON.stringify({ r, ci, Xi }), 'utf8');
-      const tau = hmacTag(ai, Buffer.concat([Buffer.from('PIR_WANT_HAVE'), Mi, Ai])).toString('base64');
-      const have = srv.handleWantHave({ r, ci, Xi, tau });
+      // A_i = (WANT_HAVE, M_i, c_i, X_i) per paper §III; M_i is folded into A_i
+      // (base64 so the Buffer serializes unambiguously). τ_i = HMAC_{a_i}(A_i).
+      const Ai = Buffer.from(JSON.stringify({
+        label: 'WANT_HAVE', Mi: Mi.toString('base64'), ci, Xi,
+      }), 'utf8');
+      const tau = hmacTag(ai, Ai).toString('base64');
+      const have = await sendFor(MessageType.PIR_WANT_HAVE, { r, ci, Xi, tau });
 
-      // Verify β over the same bound context (M_i‖A_i‖W_i) the server signed.
-      const haveSigned = Buffer.concat([Buffer.from('PIR_HAVE'), Mi, Ai, Buffer.from(have.Wi, 'base64')]);
+      // Verify β over σ_i = Sign(A_i ‖ E_i) per §III; A_i already carries M_i.
+      const haveSigned = Buffer.concat([Buffer.from('PIR_HAVE'), Ai, Buffer.from(have.Wi, 'base64')]);
       if (!verify(haveSigned, Buffer.from(have.beta, 'base64'), nodeVerifyKey(srv))) {
         throw new Error('pir: PIR_HAVE signature invalid');
       }
@@ -239,7 +265,7 @@ export async function pirRetrieve(target, servers, { collectionId, clientKey, up
 
       // ── PIR_WANT_BLOCK / PIR_BLOCK: send (q_i, ρ_i), receive (R_i, s_i) ───────
       const Li = aesEncrypt(Buffer.concat([rho, qi]), SKi).toString('base64');
-      const block = srv.handleWantBlock({ r, Li });
+      const block = await sendFor(MessageType.PIR_WANT_BLOCK, { r, Li });
       const backPlain = aesDecrypt(Buffer.from(block.Li, 'base64'), SKi);
       const recordSize = index.meta.recordSize;
       const Ri = backPlain.slice(0, recordSize);

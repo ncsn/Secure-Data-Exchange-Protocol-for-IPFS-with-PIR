@@ -1,3 +1,11 @@
+(* ====================================================================== *)
+(* SUPERSEDED — archival only. Do NOT use for the paper's security claims. *)
+(* This is an early THREE-party (A/B/C relay) model with no Diffie-Hellman *)
+(* and a reversible senc/sdec equation (unsound). The authoritative model  *)
+(* backing Section IV of the paper is ipfs_DH.pv (2-party, ephemeral DH,   *)
+(* forward secrecy, injective correspondences). Kept for history.          *)
+(* ====================================================================== *)
+
 (*public channel*)
 free c : channel.
 
@@ -11,13 +19,13 @@ type skey.
 type pkey.
 (*Digital signatures.*)
 type sskey.
-type spkey. 
+type spkey.
 
 (*Symmetric encryption function*)
 fun senc(bitstring , bitstring): bitstring .
-fun sdec(bitstring , bitstring): bitstring . 
+fun sdec(bitstring , bitstring): bitstring .
 
-equation forall m: bitstring , k: bitstring; sdec(senc(m,k),k) = m. 
+equation forall m: bitstring , k: bitstring; sdec(senc(m,k),k) = m.
 equation forall m: bitstring , k: bitstring; senc(sdec(m,k),k) = m.
 
 (*Asymmetric encryption function*)

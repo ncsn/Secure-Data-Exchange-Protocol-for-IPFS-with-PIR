@@ -426,12 +426,59 @@ latency-bearing deployment this is where real RTT would appear; in the in-memory
 network it is effectively free.
 
 > **Note on the plain-relay dimension.** The chain topology (`--mode chain`,
-> `docker-compose.chain8/13.yml`) relays a *plain* `wantBlock` hop-by-hop via
+> `docker-compose.chain3/8/13.yml`) relays a *plain* `wantBlock` hop-by-hop via
 > flood-forwarding. The 4-step **privacy** handshake deliberately **cannot** be relayed
 > this way: it is end-to-end authenticated, and the anti-MITM key-binding check
 > (`bitswap.js`) rejects a challenge signed by anyone other than the directly-connected
 > peer. This is a security property, not a limitation — privacy retrieval is always a
-> direct, mutually-authenticated exchange between requester and owner.
+> direct, mutually-authenticated exchange between requester and owner. The same holds for
+> the PIR variant below: each of the `k` per-server exchanges is a direct, mutually
+> authenticated session (ECIES key agreement + per-response ECDSA signatures), never relayed.
+
+### PIR Retrieval Variant (networked, paper §III)
+
+The §III **second** retrieval protocol — multi-server XOR-PIR with a Shamir `(k, n)`
+threshold — runs node-to-node over a dedicated `/pir/1.0` protocol, separate from the
+Bitswap wire. It is exercised end-to-end over real TCP `Node` instances by
+`node src/pir/engine.test.js`; the protocol crypto is unit-tested by
+`node src/pir/protocol.test.js`.
+
+**Provisioning (uploader → serving nodes).** `node.provisionCollection(objects, …)`
+encrypts the objects into a replicated record set `D = (C_1..C_m)`, Shamir-splits the
+AES key `K` into `n` shares, and builds the signed index `I_G`. The index always binds
+the **packet CID** (so a serving node holding a stale/tampered replica is rejected on
+construction) and, per serving node, its dialable address and SPKI verification key. Each
+node receives its replica, the signed index, its **unique** share `s_i`, and the
+authorized-client set over its authenticated `/pir/1.0` connection and ACKs; `K` itself
+never leaves the uploader.
+
+**Index discovery.** The requester pulls `I_G` from a serving node with
+`PIR_INDEX_REQUEST`/`PIR_INDEX_RESPONSE` over `/pir/1.0` and checks it with `verifyIndex`
+against the uploader's pre-shared key. This path is used **instead of** fetching the index
+as a Bitswap block on purpose: the Bitswap engine applies a debt-ratio incentive throttle
+(`_shouldServe`, `bytesSent / (bytesReceived + 1) < 10`), which refuses to serve index-sized
+metadata to a requester that has not reciprocated. The signed index is still published as a
+content-addressed block as a tamper-evident fallback.
+
+**Private exchange.** `node.getPir(target, …)` resolves the slot `j` locally from
+`H₃(target)` (the tag never leaves the client), selects `k` of the signed serving nodes —
+preserving each node's original index so `.i` stays its Shamir x-coordinate and its pinned
+`verifyKey` binds — dials them, and runs the three round trips per server, each correlated
+by a fresh per-request id `r_i`:
+
+1. `MAC_KEY_REQUEST → MAC_KEY_RESPONSE` establishes a per-request MAC key `a_i` (ECIES).
+2. `PIR_WANT_HAVE → PIR_HAVE` establishes a per-request session key `SK_i`, with the
+   client's first message MAC-authenticated under `a_i`.
+3. `PIR_WANT_BLOCK → PIR_BLOCK` carries the masked query `(q_i, ρ_i)` up and the masked
+   answer and key share `(R_i, s_i)` back, both AES-GCM encrypted under `SK_i`.
+
+The client XOR-combines the `k` answers into the record `C_j`, Lagrange-reconstructs `K`
+from the `k` shares, decrypts `C_j` under the `(G, j)`-bound AAD, and verifies
+`H₃(obj) = H₃(target)`. No single serving node learns which object was fetched (its query
+share `q_i ≠ e_j`) and no single node can reconstruct `K` (fewer than `k` shares reveal
+nothing). The collection-authority check (a node answers only for the collection it
+serves) and a serving-time re-check of client authorization close the revocation TOCTOU
+window; both are covered by the protocol test suite.
 
 ## Formal Verification
 

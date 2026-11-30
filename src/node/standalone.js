@@ -17,6 +17,10 @@
  * Interactive commands (type after startup):
  *   add <filepath>            Add a file. Prints CID¹, CID³, and the h1 hex digest.
  *   get <cid3> <h1hex>        Retrieve a file by CID³ + h1 hex. Saves to ./received/
+ *   pir-add <file> <ip:port>… Provision a file as a PIR collection (paper §III) across
+ *                             the given serving nodes. Prints a retrieval ticket (JSON).
+ *   pir-get <file> '<ticket>' Privately retrieve a PIR object using the ticket from
+ *                             pir-add plus a local copy of the file. Saves to ./received/
  *   ls  <dircid>              List directory entries.
  *   info                      Print node statistics.
  *   peers                     List connected peer IDs.
@@ -43,6 +47,8 @@ import { fileURLToPath } from 'url';
 
 import { Node }        from './node.js';
 import { hash }        from '../cid/crypto.js';
+import { generateKeyPair } from '../libp2p/crypto.js';
+import { createPublicKey, createPrivateKey } from 'crypto';
 
 // ── Arg parser ────────────────────────────────────────────────────────────────
 
@@ -151,6 +157,138 @@ async function cmdGet(node, args) {
   console.log();
 }
 
+// ── PIR retrieval variant (paper §III, multi-server XOR-PIR + Shamir) ──────────
+//
+// pir-add provisions a file as a single-object collection across k-of-n serving
+// nodes; pir-get privately retrieves it. These are thin wrappers over
+// Node.provisionCollection / Node.getPir — no crypto lives here. The uploader
+// mints an ephemeral uploader signing key and an ephemeral authorized client key,
+// then prints a "retrieval ticket" (JSON) carrying everything the requester needs:
+// the collection id, the uploader verification key, the authorized client private
+// key, and the signed serving-node addresses. The requester pastes that ticket to
+// pir-get along with a local copy of the file whose bytes it wants to fetch.
+
+/** Serialize an ECDSA private key to base64 PKCS8-DER. */
+function privToB64(privateKey) {
+  return privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64');
+}
+
+async function cmdPirAdd(node, args) {
+  const filePath = args[0];
+  const serverSpecs = args.slice(1);
+  if (!filePath || serverSpecs.length === 0) {
+    console.log('Usage: pir-add <filepath> <ip:port> [ip:port ...]   (one addr per serving node)');
+    return;
+  }
+  if (!fs.existsSync(filePath)) { console.log(c('red', `File not found: ${filePath}`)); return; }
+
+  // Connect to each serving node and read its identity public key off the live
+  // connection — provisionCollection needs each node's publicKeyRaw to bind it
+  // into the signed index (verifyKey) and to dial it back for retrieval.
+  const serverAddrs = [];
+  for (const spec of serverSpecs) {
+    const [ip, portStr] = spec.split(':');
+    const port = parseInt(portStr, 10);
+    if (!ip || isNaN(port)) { console.log(c('red', `  Invalid serving-node address: ${spec}`)); return; }
+    try {
+      const conn = await node.connect(ip, port);
+      await new Promise(r => setTimeout(r, 50));
+      const rp = conn.remotePeer;
+      if (!rp?.publicKeyRaw) { console.log(c('red', `  No identity key from ${spec} yet — try again`)); return; }
+      serverAddrs.push({ ip, port, peerId: rp.id, publicKeyRaw: Buffer.from(rp.publicKeyRaw) });
+    } catch (err) {
+      console.log(c('red', `  ✗ Could not connect to ${spec}: ${err.message}`));
+      return;
+    }
+  }
+
+  const n = serverAddrs.length;
+  if (n < 2) { console.log(c('red', '  PIR needs at least 2 serving nodes')); return; }
+  const k = 2;                                     // threshold: 2-of-n
+
+  const bytes        = fs.readFileSync(filePath);
+  const collectionId = `pir-${path.basename(filePath)}-${hash(bytes).toString('hex').slice(0, 12)}`;
+  const uploaderKey  = generateKeyPair();          // ephemeral P signing key
+  const clientKey    = generateKeyPair();          // ephemeral authorized requester key
+
+  console.log(c('dim', `  Provisioning ${filePath} as collection ${collectionId} across ${n} nodes (k=${k})…`));
+  try {
+    const prov = await node.provisionCollection([bytes], {
+      collectionId, k, n, uploaderKey,
+      serverAddrs,
+      authorizedClients: [clientKey.publicKey],
+    });
+
+    // The retrieval ticket: everything the requester feeds to pir-get, out-of-band.
+    const ticket = {
+      collectionId:      prov.collectionId,
+      uploaderPublicKey: prov.uploaderPublicKey,
+      clientPrivateKey:  privToB64(clientKey.privateKey),
+      serverAddrs:       serverAddrs.map(({ ip, port, peerId }) => ({ ip, port, peerId })),
+    };
+
+    console.log();
+    console.log(c('green', '  ✓ Collection provisioned to all serving nodes'));
+    console.log(`  ${c('dim','Collection')} ${c('cyan', prov.collectionId)}`);
+    console.log();
+    console.log(c('dim', '  Give the requester this ticket + a copy of the file, then:'));
+    console.log(`    pir-get ${filePath} '${JSON.stringify(ticket)}'`);
+    console.log();
+  } catch (err) {
+    console.log(c('red', `  ✗ ${err.message}`));
+    console.log();
+  }
+}
+
+async function cmdPirGet(node, args) {
+  const filePath = args[0];
+  // The ticket is a single JSON argument; rejoin in case it got split on spaces.
+  const ticketStr = args.slice(1).join(' ').replace(/^['"]|['"]$/g, '');
+  if (!filePath || !ticketStr) {
+    console.log("Usage: pir-get <filepath> '<ticket-json>'   (ticket printed by pir-add)");
+    return;
+  }
+  if (!fs.existsSync(filePath)) { console.log(c('red', `File not found: ${filePath}`)); return; }
+
+  let ticket;
+  try { ticket = JSON.parse(ticketStr); }
+  catch { console.log(c('red', '  Invalid ticket JSON')); return; }
+  const { collectionId, uploaderPublicKey, clientPrivateKey, serverAddrs } = ticket;
+  if (!collectionId || !uploaderPublicKey || !clientPrivateKey || !Array.isArray(serverAddrs)) {
+    console.log(c('red', '  Ticket missing required fields')); return;
+  }
+
+  // Rebuild the key objects from the ticket (no new crypto — just DER import).
+  let clientKey, uploaderPub;
+  try {
+    const priv  = createPrivateKey({ key: Buffer.from(clientPrivateKey, 'base64'), format: 'der', type: 'pkcs8' });
+    const pub   = createPublicKey(priv);
+    clientKey   = { privateKey: priv, publicKey: pub };
+    uploaderPub = createPublicKey({ key: Buffer.from(uploaderPublicKey, 'base64'), format: 'der', type: 'spki' });
+  } catch (err) {
+    console.log(c('red', `  Could not reconstruct keys from ticket: ${err.message}`));
+    return;
+  }
+
+  const target = fs.readFileSync(filePath);        // the exact object bytes to fetch
+  console.log(c('dim', `  Privately retrieving ${path.basename(filePath)} from collection ${collectionId}…`));
+  try {
+    const data = await node.getPir(target, { collectionId, serverAddrs, clientKey, uploaderPublicKey: uploaderPub });
+
+    const outDir = './received';
+    if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
+    const outFile = path.join(outDir, `pir-${path.basename(filePath)}`);
+    fs.writeFileSync(outFile, data);
+
+    const verified = data.equals(target) ? c('green', 'verified ✓') : c('red', 'MISMATCH ✗');
+    console.log(c('green', `  ✓ Retrieved ${data.length} bytes privately (${verified})`));
+    console.log(`    Saved to ${c('cyan', outFile)}`);
+  } catch (err) {
+    console.log(c('red', `  ✗ ${err.message}`));
+  }
+  console.log();
+}
+
 async function cmdLs(node, args) {
   const cid = args[0];
   if (!cid) { console.log('Usage: ls <dircid>'); return; }
@@ -211,6 +349,8 @@ function cmdHelp() {
   console.log(`  ${c('bold','Commands:')}
   ${c('cyan','add')} <filepath>         Add a file — prints CID³ and h1 hex to share
   ${c('cyan','get')} <cid3> <h1hex>     Retrieve a file — saved to ./received/
+  ${c('cyan','pir-add')} <file> <ip:port>…  Provision a file as a PIR collection (k-of-n) — prints a ticket
+  ${c('cyan','pir-get')} <file> '<ticket>'  Privately retrieve a PIR object — saved to ./received/
   ${c('cyan','ls')}  <dircid>           List directory entries
   ${c('cyan','info')}                   Node statistics
   ${c('cyan','peers')}                  Connected peers
@@ -410,6 +550,64 @@ function startNodeApi(node, apiPort, nodeName, announceIp, apiToken = null) {
       return;
     }
 
+    // POST /pir-add — provision a single-object PIR collection. Body:
+    //   { content(b64), serverAddrs:[{ip,port}] } → returns the retrieval ticket.
+    if (req.method === 'POST' && url === '/pir-add') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      try {
+        const body  = JSON.parse(await readBody(req));
+        const bytes = Buffer.from(body.content, 'base64');
+        const specs = Array.isArray(body.serverAddrs) ? body.serverAddrs : [];
+        if (specs.length < 2) throw new Error('PIR needs at least 2 serving nodes');
+
+        const serverAddrs = [];
+        for (const s of specs) {
+          const conn = await node.connect(s.ip, parseInt(s.port, 10));
+          await new Promise(r => setTimeout(r, 50));
+          const rp = conn.remotePeer;
+          if (!rp?.publicKeyRaw) throw new Error(`no identity key from ${s.ip}:${s.port}`);
+          serverAddrs.push({ ip: s.ip, port: parseInt(s.port, 10), peerId: rp.id, publicKeyRaw: Buffer.from(rp.publicKeyRaw) });
+        }
+        const n = serverAddrs.length, k = 2;
+        const collectionId = body.collectionId || `pir-${hash(bytes).toString('hex').slice(0, 16)}`;
+        const uploaderKey  = generateKeyPair();
+        const clientKey    = generateKeyPair();
+        const prov = await node.provisionCollection([bytes], {
+          collectionId, k, n, uploaderKey, serverAddrs, authorizedClients: [clientKey.publicKey],
+        });
+        res.end(JSON.stringify({ ok: true, ticket: {
+          collectionId:      prov.collectionId,
+          uploaderPublicKey: prov.uploaderPublicKey,
+          clientPrivateKey:  privToB64(clientKey.privateKey),
+          serverAddrs:       serverAddrs.map(({ ip, port, peerId }) => ({ ip, port, peerId })),
+        } }));
+      } catch (err) {
+        res.end(JSON.stringify({ ok: false, error: err.message }));
+      }
+      return;
+    }
+
+    // POST /pir-get — privately retrieve a PIR object. Body:
+    //   { content(b64 of the exact object bytes), ticket } → returns the bytes.
+    if (req.method === 'POST' && url === '/pir-get') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      try {
+        const body   = JSON.parse(await readBody(req));
+        const target = Buffer.from(body.content, 'base64');
+        const t      = body.ticket || {};
+        const priv   = createPrivateKey({ key: Buffer.from(t.clientPrivateKey, 'base64'), format: 'der', type: 'pkcs8' });
+        const clientKey   = { privateKey: priv, publicKey: createPublicKey(priv) };
+        const uploaderPub = createPublicKey({ key: Buffer.from(t.uploaderPublicKey, 'base64'), format: 'der', type: 'spki' });
+        const data = await node.getPir(target, {
+          collectionId: t.collectionId, serverAddrs: t.serverAddrs, clientKey, uploaderPublicKey: uploaderPub,
+        });
+        res.end(JSON.stringify({ ok: true, data: data.toString('base64'), bytes: data.length, verified: data.equals(target) }));
+      } catch (err) {
+        res.end(JSON.stringify({ ok: false, error: err.message }));
+      }
+      return;
+    }
+
     // POST /connect — dial a peer
     if (req.method === 'POST' && url === '/connect') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -521,6 +719,8 @@ async function main() {
     switch (cmd) {
       case 'add':     await cmdAdd(node, args);     break;
       case 'get':     await cmdGet(node, args);     break;
+      case 'pir-add': await cmdPirAdd(node, args);  break;
+      case 'pir-get': await cmdPirGet(node, args);  break;
       case 'ls':      await cmdLs(node, args);      break;
       case 'info':    cmdInfo(node);                break;
       case 'peers':   cmdPeers(node);               break;

@@ -1,0 +1,37 @@
+# Chain topology — 3 nodes (owner + 1 relay peer + requester entry via tail).
+#
+#   host-bench ──► peer1 ──► owner
+#
+# Shortest relay chain: a plain WANT_HAVE entering at the tail (peer1, port 4002)
+# floods one hop to the owner. This is the low-end data point for the hop-count
+# scaling comparison (2 hops), paired with chain8 (6 hops) and chain13 (11 hops).
+#
+# Overlay on docker-compose.yml, which defines owner/peer1/requester fully; this
+# file only rewrites their env to form the chain and drops the OWNER_* star links.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.chain3.yml up -d --force-recreate
+
+services:
+  peer1:
+    environment:
+      - ROLE=peer
+      - PORT=4002
+      - ANNOUNCE_IP=peer1
+      - BITSWAP_FLOOD_FORWARD=1
+      - CHAIN_NEXT_HOST=owner
+      - CHAIN_NEXT_PORT=4001
+    depends_on:
+      - owner
+
+  # The default requester is not used in chain mode; the host harness is the
+  # entry point. Keep it connected to the tail so the stack stays valid.
+  requester:
+    environment:
+      - ROLE=peer
+      - PORT=4003
+      - ANNOUNCE_IP=requester
+      - BITSWAP_FLOOD_FORWARD=1
+      - CHAIN_NEXT_HOST=peer1
+      - CHAIN_NEXT_PORT=4002
+    depends_on:
+      - peer1

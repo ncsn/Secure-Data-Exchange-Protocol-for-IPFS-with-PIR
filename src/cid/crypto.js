@@ -68,6 +68,11 @@ export function hash(data) {
  * @returns {Buffer} 32-byte HMAC digest
  */
 export function hmac(key, data) {
+  // An empty/absent key silently collapses HMAC_k to a keyless MAC an adversary
+  // can compute, which would defeat CID³'s dictionary-attack resistance. Reject.
+  if (key == null || key.length === 0) {
+    throw new Error('hmac: key must be a non-empty Buffer or string');
+  }
   return createHmac('sha256', key).update(data).digest();
 }
 
@@ -92,7 +97,7 @@ export function toMultihash(digest) {
   // If you switch to an algorithm with code > 127 (e.g. BLAKE2b = 0xb220)
   // you will need a proper varint encoder here.
   const code   = encodeVarint(MULTIHASH_CODE);
-  const length = encodeVarint(HASH_LENGTH_BYTES);
+  const length = encodeVarint(digest.length);
   return Buffer.concat([code, length, digest]);
 }
 

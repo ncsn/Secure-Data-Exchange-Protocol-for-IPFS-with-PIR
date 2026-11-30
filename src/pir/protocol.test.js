@@ -16,6 +16,8 @@
  *  10. A client revoked after MAC_KEY_RESPONSE is rejected at PIR_WANT_BLOCK
  *  11. A server whose replica differs from the signed packet CID is rejected on construct
  *  12. Tampering index.meta after signing is rejected by verifyIndex
+ *  13. A request naming a collection the node does not serve is rejected (#5)
+ *  14. A JSON wire round-trip of every message preserves Mi/Ai byte-identity
  */
 
 import { randomBytes, createPublicKey } from 'crypto';
@@ -24,6 +26,7 @@ import { hash } from '../cid/crypto.js';
 import { setupCollection, verifyIndex, H3 } from './collection.js';
 import { PirServer, pirRetrieve } from './protocol.js';
 import { unitVector, vectorBytes } from './xorpir.js';
+import { MessageType } from '../bitswap/messages.js';
 
 let passed = 0, failed = 0;
 function test(name, fn) {
@@ -207,10 +210,12 @@ async function main() {
     const ci = hash(Buffer.concat([Buffer.from(String(r)), rho, badQi])).toString('hex');
     const Xkp = generateKeyPair();
     const Xi = Xkp.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
-    const Ai = Buffer.from(JSON.stringify({ r, ci, Xi }), 'utf8');
+    // A_i = (WANT_HAVE, M_i, c_i, X_i) per §III; τ_i = HMAC_{a_i}(A_i).
+    const Ai = Buffer.from(JSON.stringify({
+      label: 'WANT_HAVE', Mi: Mi.toString('base64'), ci, Xi,
+    }), 'utf8');
     const { createHmac } = await import('crypto');
-    const tau = createHmac('sha256', ai)
-      .update(Buffer.concat([Buffer.from('PIR_WANT_HAVE'), Mi, Ai])).digest().toString('base64');
+    const tau = createHmac('sha256', ai).update(Ai).digest().toString('base64');
     const have = srv.handleWantHave({ r, ci, Xi, tau });
     const SKi = eciesDecrypt(Buffer.from(have.Wi, 'base64'), Xkp.privateKey);
 
@@ -277,10 +282,12 @@ async function main() {
     const ci = hash(Buffer.concat([Buffer.from(String(r)), rho, qi])).toString('hex');
     const Xkp = generateKeyPair();
     const Xi = Xkp.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
-    const Ai = Buffer.from(JSON.stringify({ r, ci, Xi }), 'utf8');
+    // A_i = (WANT_HAVE, M_i, c_i, X_i) per §III; τ_i = HMAC_{a_i}(A_i).
+    const Ai = Buffer.from(JSON.stringify({
+      label: 'WANT_HAVE', Mi: Mi.toString('base64'), ci, Xi,
+    }), 'utf8');
     const { createHmac } = await import('crypto');
-    const tau = createHmac('sha256', ai)
-      .update(Buffer.concat([Buffer.from('PIR_WANT_HAVE'), Mi, Ai])).digest().toString('base64');
+    const tau = createHmac('sha256', ai).update(Ai).digest().toString('base64');
     const have = srv.handleWantHave({ r, ci, Xi, tau });
     const SKi = eciesDecrypt(Buffer.from(have.Wi, 'base64'), Xkp.privateKey);
 
@@ -327,6 +334,69 @@ async function main() {
       signature: c.index.signature,
     };
     assert(!verifyIndex(forged, uploaderKey.publicKey), 'tampered index.meta was accepted');
+  });
+
+  // 13. Collection-authority check: a request naming a collection this node does not
+  //     serve is rejected at MAC_KEY_REQUEST, before any crypto work (paper §III, #5).
+  await test('a request for a collection the node does not serve is rejected (#5)', async () => {
+    const clientKey = generateKeyPair();
+    const { servers } = buildServers(2, 3, clientKey);
+    const srv = servers[0];                         // serves collection G
+    const clientId = clientKey.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+
+    // Build a well-formed, correctly-signed request — but for a DIFFERENT collection.
+    // The signature covers Mi (which names the wrong G), so sigU verifies; the
+    // collection-authority guard must fire first and reject on the mismatch.
+    const wrongG = 'some-other-collection';
+    const r = 'ab12cd34';
+    const Bkp = generateKeyPair();
+    const Bi = Bkp.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    const Mi = Buffer.from(JSON.stringify({ collectionId: wrongG, clientId, i: srv.i, r, Bi }), 'utf8');
+    const sigU = sign(Buffer.concat([Buffer.from('MAC_KEY_REQUEST'), Mi]), clientKey.privateKey).toString('base64');
+
+    let threw = false;
+    try { srv.handleMacKeyRequest({ collectionId: wrongG, clientId, i: srv.i, r, Bi, sigU }); }
+    catch (e) { threw = /collection not served/.test(e.message); }
+    assert(threw, 'request for an unserved collection was accepted');
+  });
+
+  // 14. Wire parity: route every message through a JSON encode/decode round-trip
+  //     (exactly what src/pir/engine.js does over '/pir/1.0') and assert the bytes
+  //     survive unchanged. This guards the one real wire risk — that Mi and Ai,
+  //     rebuilt independently on both sides, stay byte-identical across the wire.
+  await test('a JSON wire round-trip preserves message byte-identity (Mi/Ai parity)', async () => {
+    const clientKey = generateKeyPair();
+    const { servers } = buildServers(3, 5, clientKey);
+
+    // send(srv) → (type, body) → response: serialize the request body to JSON and
+    // back (as the Connection framing would), assert it round-trips byte-for-byte,
+    // dispatch to the in-process handler, then do the same for the response.
+    const send = (srv) => async (type, body) => {
+      const wireReq = Buffer.from(JSON.stringify(body), 'utf8');
+      const decodedReq = JSON.parse(wireReq.toString('utf8'));
+      assert(
+        Buffer.from(JSON.stringify(decodedReq), 'utf8').equals(wireReq),
+        `request body for type ${type} did not round-trip identically`,
+      );
+      let resp;
+      if (type === MessageType.MAC_KEY_REQUEST) resp = srv.handleMacKeyRequest(decodedReq);
+      else if (type === MessageType.PIR_WANT_HAVE) resp = srv.handleWantHave(decodedReq);
+      else if (type === MessageType.PIR_WANT_BLOCK) resp = srv.handleWantBlock(decodedReq);
+      else throw new Error(`unexpected type ${type}`);
+
+      const wireResp = Buffer.from(JSON.stringify(resp), 'utf8');
+      const decodedResp = JSON.parse(wireResp.toString('utf8'));
+      assert(
+        Buffer.from(JSON.stringify(decodedResp), 'utf8').equals(wireResp),
+        `response body for type ${type} did not round-trip identically`,
+      );
+      return decodedResp;
+    };
+
+    const got = await pirRetrieve(OBJECTS[3], servers.slice(0, 3), {
+      collectionId: G, clientKey, uploaderPublicKey: uploaderKey.publicKey, send,
+    });
+    assert(got.equals(OBJECTS[3]), 'retrieval over the JSON wire round-trip failed');
   });
 
   console.log(`\n  ${passed} passed, ${failed} failed\n`);

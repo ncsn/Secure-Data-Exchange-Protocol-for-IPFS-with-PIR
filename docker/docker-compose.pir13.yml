@@ -1,0 +1,254 @@
+# PIR containerised retrieval stack — LARGE (k=7 / n=13 threshold pair).
+#
+# Companion to docker-compose.pir.yml (k=3/n=5). This stack grows BOTH the
+# network (n=13 serving peers) AND the threshold the requester must query
+# (k=7). Because the PIR requester only ever contacts k nodes, a larger n
+# alone does not slow retrieval — it is the threshold k (collusion-resistance
+# level) that drives the extra round-trips. This stack therefore measures the
+# COST OF A HIGHER THRESHOLD, container-to-container, over the real /pir/1.0 wire.
+#
+#   PIR_M=64 docker compose -f docker/docker-compose.pir13.yml up --build
+
+services:
+  owner:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=owner
+      - PORT=4001
+      - ANNOUNCE_IP=owner
+      - BENCH_HMAC_KEY=bench-hmac-key-32-bytes-padding!!
+    ports:
+      - "4001:4001"
+    volumes:
+      - sharedpir13:/shared
+
+  peer1:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=peer
+      - PORT=4002
+      - ANNOUNCE_IP=peer1
+      - OWNER_HOST=owner
+      - OWNER_PORT=4001
+    volumes:
+      - sharedpir13:/shared
+    depends_on:
+      - owner
+
+  peer2:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=peer
+      - PORT=4002
+      - ANNOUNCE_IP=peer2
+      - OWNER_HOST=owner
+      - OWNER_PORT=4001
+    volumes:
+      - sharedpir13:/shared
+    depends_on:
+      - owner
+
+  peer3:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=peer
+      - PORT=4002
+      - ANNOUNCE_IP=peer3
+      - OWNER_HOST=owner
+      - OWNER_PORT=4001
+    volumes:
+      - sharedpir13:/shared
+    depends_on:
+      - owner
+
+  peer4:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=peer
+      - PORT=4002
+      - ANNOUNCE_IP=peer4
+      - OWNER_HOST=owner
+      - OWNER_PORT=4001
+    volumes:
+      - sharedpir13:/shared
+    depends_on:
+      - owner
+
+  peer5:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=peer
+      - PORT=4002
+      - ANNOUNCE_IP=peer5
+      - OWNER_HOST=owner
+      - OWNER_PORT=4001
+    volumes:
+      - sharedpir13:/shared
+    depends_on:
+      - owner
+
+  peer6:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=peer
+      - PORT=4002
+      - ANNOUNCE_IP=peer6
+      - OWNER_HOST=owner
+      - OWNER_PORT=4001
+    volumes:
+      - sharedpir13:/shared
+    depends_on:
+      - owner
+
+  peer7:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=peer
+      - PORT=4002
+      - ANNOUNCE_IP=peer7
+      - OWNER_HOST=owner
+      - OWNER_PORT=4001
+    volumes:
+      - sharedpir13:/shared
+    depends_on:
+      - owner
+
+  peer8:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=peer
+      - PORT=4002
+      - ANNOUNCE_IP=peer8
+      - OWNER_HOST=owner
+      - OWNER_PORT=4001
+    volumes:
+      - sharedpir13:/shared
+    depends_on:
+      - owner
+
+  peer9:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=peer
+      - PORT=4002
+      - ANNOUNCE_IP=peer9
+      - OWNER_HOST=owner
+      - OWNER_PORT=4001
+    volumes:
+      - sharedpir13:/shared
+    depends_on:
+      - owner
+
+  peer10:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=peer
+      - PORT=4002
+      - ANNOUNCE_IP=peer10
+      - OWNER_HOST=owner
+      - OWNER_PORT=4001
+    volumes:
+      - sharedpir13:/shared
+    depends_on:
+      - owner
+
+  peer11:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=peer
+      - PORT=4002
+      - ANNOUNCE_IP=peer11
+      - OWNER_HOST=owner
+      - OWNER_PORT=4001
+    volumes:
+      - sharedpir13:/shared
+    depends_on:
+      - owner
+
+  peer12:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=peer
+      - PORT=4002
+      - ANNOUNCE_IP=peer12
+      - OWNER_HOST=owner
+      - OWNER_PORT=4001
+    volumes:
+      - sharedpir13:/shared
+    depends_on:
+      - owner
+
+  peer13:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=peer
+      - PORT=4002
+      - ANNOUNCE_IP=peer13
+      - OWNER_HOST=owner
+      - OWNER_PORT=4001
+    volumes:
+      - sharedpir13:/shared
+    depends_on:
+      - owner
+
+  pir:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      - ROLE=pir
+      - PORT=4010
+      - ANNOUNCE_IP=pir
+      - PIR_SERVERS=peer1:4002,peer2:4002,peer3:4002,peer4:4002,peer5:4002,peer6:4002,peer7:4002,peer8:4002,peer9:4002,peer10:4002,peer11:4002,peer12:4002,peer13:4002
+      - PIR_K=7
+      - PIR_M=${PIR_M:-64}
+      - PIR_RUNS=50
+      - PIR_WARMUP=3
+    volumes:
+      - sharedpir13:/shared
+    depends_on:
+      - peer1
+      - peer2
+      - peer3
+      - peer4
+      - peer5
+      - peer6
+      - peer7
+      - peer8
+      - peer9
+      - peer10
+      - peer11
+      - peer12
+      - peer13
+      - owner
+
+volumes:
+  sharedpir13:

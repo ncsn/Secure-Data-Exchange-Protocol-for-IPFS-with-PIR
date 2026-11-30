@@ -13,8 +13,13 @@
  */
 
 import fs from 'fs';
+import { randomBytes } from 'crypto';
 import { Node } from './src/node/node.js';
 import { cidFromString } from './src/cid/cid.js';
+import { generateKeyPair } from './src/libp2p/crypto.js';
+import { split, reconstruct } from './src/pir/shamir.js';
+import { splitQuery, answerQuery } from './src/pir/xorpir.js';
+import { setupCollection } from './src/pir/collection.js';
 
 const ROLE         = process.env.ROLE || 'owner';
 const PORT         = parseInt(process.env.PORT || '4001', 10);
@@ -195,11 +200,141 @@ async function runPeer() {
   setInterval(() => {}, 60000);
 }
 
+// ── PIR (uploader + requester, measures variant-2 retrieval between nodes) ──────
+//
+// This role makes the paper's Conclusion claim — that BOTH protocols run
+// "between independent nodes in a containerised multi-node environment" — literally
+// true for the PIR variant (§III variant 2). It provisions a k-of-n collection
+// across the sibling `peer` containers over the real TCP '/pir/1.0' wire, then
+// times the full private retrieval (G) end-to-end across RUNS iterations.
+//
+// Serving nodes are read from PIR_SERVERS (comma-separated host:port list). The
+// uploader dials each, reads its identity key off the live connection (exactly as
+// the standalone `pir-add` CLI does), provisions, then retrieves and times getPir.
+
+async function runPir() {
+  const RUNS   = parseInt(process.env.PIR_RUNS   || '50', 10);
+  const WARMUP = parseInt(process.env.PIR_WARMUP || '3',  10);
+  const K      = parseInt(process.env.PIR_K      || '3',  10);
+  const M      = parseInt(process.env.PIR_M      || '64', 10);    // objects in the collection
+  const RECORD = parseInt(process.env.PIR_RECORD || '4096', 10);  // object size (bytes)
+  const specs  = (process.env.PIR_SERVERS || 'peer1:4002,peer2:4002,peer3:4002,peer4:4002,peer5:4002')
+    .split(',').map(s => s.trim()).filter(Boolean);
+  const N = specs.length;
+
+  const node = new Node({ announceIp: ANNOUNCE_IP });
+  const port = await node.start(PORT);
+  log(`Node started on port ${port} — PIR measuring role (m=${M}, k=${K}, n=${N}, record=${RECORD}B, runs=${RUNS})`);
+
+  // Gate on the owner's readiness file so the serving peers have had time to boot.
+  log('Waiting for serving peers to be ready...');
+  await waitForCids();
+
+  // Connect to each serving node and read its identity key off the live connection
+  // (provisionCollection needs each node's publicKeyRaw to bind verifyKey + dial back).
+  const serverAddrs = [];
+  for (const spec of specs) {
+    const [host, portStr] = spec.split(':');
+    const p = parseInt(portStr || '4002', 10);
+    const conn = await connectWithRetry(node, host, p);
+    await new Promise(r => setTimeout(r, 100));
+    const rp = conn.remotePeer;
+    if (!rp?.publicKeyRaw) throw new Error(`no identity key from ${spec}`);
+    serverAddrs.push({ ip: host, port: p, peerId: rp.id, publicKeyRaw: Buffer.from(rp.publicKeyRaw) });
+    log(`  serving node ${spec} → ${rp.id.slice(0, 12)}...`);
+  }
+
+  // Provision an M-object collection across the n serving nodes (same shape as the
+  // in-process bench: M random RECORD-byte objects; the requester fetches a
+  // different one each run so no single record is cache-warmed).
+  const objects      = Array.from({ length: M }, () => randomBytes(RECORD));
+  const collectionId = 'pir-docker-G';
+  const uploaderKey  = generateKeyPair();   // P's ECDSA signing key
+  const clientKey    = generateKeyPair();   // the authorized requester's key
+
+  log(`Provisioning collection ${collectionId} (${M} objects × ${RECORD}B) across ${N} nodes...`);
+  const prov = await node.provisionCollection(objects, {
+    collectionId, k: K, n: N, uploaderKey,
+    serverAddrs,
+    authorizedClients: [clientKey.publicKey],
+  });
+  await new Promise(r => setTimeout(r, 100));
+  log('Provision complete — serving nodes hold shares + signed index');
+
+  const getOpts = {
+    collectionId,
+    serverAddrs: prov.serverAddrs,
+    clientKey,
+    uploaderPublicKey: uploaderKey.publicKey,
+  };
+
+  // Correctness gate before timing.
+  const check = await node.getPir(objects[0], getOpts);
+  if (!check.equals(objects[0])) throw new Error('PIR retrieval returned wrong bytes');
+  log('Correctness verified — retrieved object matches original');
+
+  // ── Time (D)(E)(F): PIR-layer computational ops, same (k,n) as (G) ──────────
+  // These are pure-CPU operations (Shamir split/reconstruct, one node's XOR
+  // answer scan); they are identical whether run in-process or in a container,
+  // but we time them HERE so the whole D/E/F/G row shares one environment and
+  // one (k,n) parameterisation. Mirrors bench-pir.mjs exactly.
+  const measureSync = (label, fn) => {
+    for (let i = 0; i < WARMUP; i++) fn(i);
+    const t = [];
+    for (let i = 0; i < RUNS; i++) { const s = performance.now(); fn(i); t.push(performance.now() - s); }
+    const srt = [...t].sort((a, b) => a - b);
+    const a = t.reduce((x, y) => x + y, 0) / t.length;
+    log(`  ${label.padEnd(26)} avg=${a.toFixed(3)} min=${srt[0].toFixed(3)} max=${srt[srt.length - 1].toFixed(3)} ms`);
+    return { avg: a, min: srt[0], max: srt[srt.length - 1] };
+  };
+
+  // Rebuild the collection locally to obtain records/shares/key for D/E/F timing
+  // (uses the SAME objects/k/n; this is a compute-only bench, not a second provision).
+  const coll = setupCollection(objects, { collectionId, k: K, n: N, uploaderKey });
+  const resD = measureSync('(D) Shamir split (k,n)', () => { split(coll.key, K, N); });
+  const kShares = coll.shares.slice(0, K);
+  const resE = measureSync('(E) Shamir reconstruct (k)', () => { reconstruct(kShares); });
+  const qOne = splitQuery(M, 0, K)[0];
+  const resF = measureSync('(F) PIR server answer (R_i)', () => { answerQuery(coll.records, qOne); });
+
+  // ── Time (G): full private retrieval, container-to-container ────────────────
+  for (let i = 0; i < WARMUP; i++) { try { await node.getPir(objects[i % M], getOpts); } catch {} }
+  const times = [];
+  for (let i = 0; i < RUNS; i++) {
+    const target = objects[i % M];
+    const t0 = performance.now();
+    const data = await node.getPir(target, getOpts);
+    times.push(performance.now() - t0);
+    if (!data.equals(target)) throw new Error(`run ${i}: wrong bytes`);
+  }
+  const sorted = [...times].sort((a, b) => a - b);
+  const avg = times.reduce((a, b) => a + b, 0) / times.length;
+  const min = sorted[0], max = sorted[sorted.length - 1];
+  const fmt = s => `${s.avg.toFixed(2)}/${s.min.toFixed(2)}/${s.max.toFixed(2)}`;
+
+  console.log('');
+  console.log('╔══════════════════════════════════════════════════════════╗');
+  console.log('║  PIR CONTAINERISED (D)(E)(F)(G) — MEASURED              ║');
+  console.log(`║  m=${M}, k=${K}, n=${N}, record=${RECORD}B, runs=${RUNS}${' '.repeat(Math.max(0, 28 - String(M).length - String(K).length - String(N).length - String(RECORD).length - String(RUNS).length))}║`);
+  console.log('╚══════════════════════════════════════════════════════════╝');
+  console.log(`  (G) full private retrieval   avg=${avg.toFixed(2)}  min=${min.toFixed(2)}  max=${max.toFixed(2)}  (ms)`);
+  console.log('');
+  console.log(`RESULT k=${K} n=${N} m=${M} record=${RECORD}B runs=${RUNS}`);
+  console.log(`  (D) ${fmt(resD)}`);
+  console.log(`  (E) ${fmt(resE)}`);
+  console.log(`  (F) ${fmt(resF)}`);
+  console.log(`  (G) ${avg.toFixed(2)}/${min.toFixed(2)}/${max.toFixed(2)}`);
+  console.log('');
+
+  // Keep alive so `docker compose logs` can be read after measurement.
+  setInterval(() => {}, 60000);
+}
+
 // ── Entry point ──────────────────────────────────────────────────────────────
 
 log(`Starting as ${ROLE}...`);
 
-const runners = { owner: runOwner, requester: runRequester, peer: runPeer };
+const runners = { owner: runOwner, requester: runRequester, peer: runPeer, pir: runPir };
 const runner = runners[ROLE];
 
 if (!runner) {

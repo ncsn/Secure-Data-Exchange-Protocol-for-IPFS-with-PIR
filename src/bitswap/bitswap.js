@@ -83,6 +83,16 @@ const FLOOD_FORWARD_ENABLED = process.env.BITSWAP_FLOOD_FORWARD === '1';
 const FORWARD_TTL_MS      = 15_000;
 /** How long a CID stays in _forwardSeen to prevent broadcast loops (ms). */
 const FORWARD_SEEN_TTL_MS = 30_000;
+/**
+ * Free-serving allowance (bytes). A peer may receive up to this much from us
+ * without reciprocating before the debt-ratio cap kicks in. Without a grace
+ * floor, a seed or relay that serves a single block (and receives nothing back
+ * on the empty WANT_* control messages) would have its debt ratio exceed the
+ * cap after the very first serve and refuse every subsequent request — which
+ * breaks legitimate seeding and multi-hop relay chains, where control-message
+ * traffic is intentionally one-directional.
+ */
+const DEBT_FREE_ALLOWANCE = 4 * 1024 * 1024;
 
 // ── Ledger ────────────────────────────────────────────────────────────────────
 
@@ -159,11 +169,27 @@ export class BitswapEngine extends EventEmitter {
   _cleanupForward() {
     const now = Date.now();
     for (const [cid, entry] of this._forwardTable) {
-      if (now - entry.ts > FORWARD_TTL_MS) this._forwardTable.delete(cid);
+      if (now - entry.ts > FORWARD_TTL_MS) this._endForward(cid);
     }
     for (const [cid, ts] of this._forwardSeen) {
       if (now - ts > FORWARD_SEEN_TTL_MS) this._forwardSeen.delete(cid);
     }
+  }
+
+  /**
+   * _endForward(cid) — tear down a completed/expired forward transaction.
+   *
+   * Removes BOTH the in-flight entry (_forwardTable) and the loop-guard marker
+   * (_forwardSeen) for this CID. Clearing _forwardSeen here is what makes a CID
+   * re-floodable once its transaction finishes: the seen-marker exists only to
+   * suppress rebroadcast WHILE a forward is live, not to permanently blacklist a
+   * CID. (Without this, a second request for the same block — e.g. every run of
+   * a benchmark after the first — finds _forwardSeen set but _forwardTable empty
+   * and falls through to DONT_HAVE.)
+   */
+  _endForward(cid) {
+    this._forwardTable.delete(cid);
+    this._forwardSeen.delete(cid);
   }
 
   // ── Connection management ─────────────────────────────────────────────────
@@ -208,7 +234,7 @@ export class BitswapEngine extends EventEmitter {
       if (FLOOD_FORWARD_ENABLED) {
         for (const [cid, entry] of this._forwardTable) {
           if (entry.origin === conn || entry.holder === conn) {
-            this._forwardTable.delete(cid);
+            this._endForward(cid);
           } else if (entry.fanout && entry.fanout.has(conn)) {
             entry.fanout.delete(conn);
           }
@@ -663,6 +689,9 @@ export class BitswapEngine extends EventEmitter {
    * @returns {boolean}
    */
   _shouldServe(ledger) {
+    // Grace floor: always serve while the peer's unreciprocated take is under
+    // the free allowance (covers seeds/relays that never receive bytes back).
+    if (ledger.bytesSent < DEBT_FREE_ALLOWANCE) return true;
     return ledger.debtRatio() < 10;
   }
 
@@ -739,7 +768,7 @@ export class BitswapEngine extends EventEmitter {
     setTimeout(() => {
       const e = this._forwardTable.get(cid);
       if (!e) return;
-      this._forwardTable.delete(cid);
+      this._endForward(cid);
       try { this._send(e.origin, MessageType.DONT_HAVE, cid); } catch {}
     }, FORWARD_TTL_MS - 100).unref?.();
 
@@ -769,7 +798,7 @@ export class BitswapEngine extends EventEmitter {
       if (entry.fanout.has(senderConn)) entry.fanout.delete(senderConn);
       if (entry.fanout.size === 0 && !entry.holder) {
         // All peers said DONT_HAVE, no holder locked — tell origin DONT_HAVE.
-        this._forwardTable.delete(cid);
+        this._endForward(cid);
         try { this._send(entry.origin, MessageType.DONT_HAVE, cid); } catch {}
       }
       // If a holder already locked in, ignore stray DONT_HAVEs from other peers.
@@ -798,14 +827,14 @@ export class BitswapEngine extends EventEmitter {
       this._send(entry.origin, type, cid, payload);
     } catch {
       // origin dead — drop entry.
-      this._forwardTable.delete(cid);
+      this._endForward(cid);
     }
 
     // Terminal messages: the transaction is done, drop the forward entry.
     const isTerminal =
       type === MessageType.BLOCK ||
       type === MessageType.PRIVACY_BLOCK;
-    if (isTerminal) this._forwardTable.delete(cid);
+    if (isTerminal) this._endForward(cid);
 
     return true;
   }
@@ -828,7 +857,7 @@ export class BitswapEngine extends EventEmitter {
     try {
       this._send(entry.holder, type, cid, payload);
     } catch {
-      this._forwardTable.delete(cid);
+      this._endForward(cid);
     }
     return true;
   }
